@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Belleayre Live Lift & Trail Map</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    html, body, #map { margin: 0; padding: 0; height: 100vh; width: 100vw; font-family: system-ui, sans-serif; background: #e5e7eb; }
+    .panel {
+      position: fixed; top: 12px; right: 12px; z-index: 1000;
+      background: rgba(255, 255, 255, 0.96); padding: 12px 14px;
+      border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.18);
+      width: 330px; max-height: 85vh; overflow-y: auto; font-size: 13px;
+    }
+    .panel h3 { margin: 0 0 6px 0; font-size: 15px; }
+    .header-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .legend-item { display: flex; align-items: center; gap: 6px; margin: 3px 0; font-size: 12px; flex-wrap: wrap; }
+    .swatch { width: 14px; height: 4px; border-radius: 2px; display: inline-block; flex-shrink: 0; }
+    .section { margin-top: 10px; border-top: 1px solid #ddd; padding-top: 8px; }
+    .row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; align-items: center; }
+    select, button {
+      padding: 5px 8px; border: 1px solid #94a3b8; border-radius: 4px;
+      background: #f8fafc; font-size: 12px; cursor: pointer;
+    }
+    select { width: 100%; background: #fff; }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    button.active { background: #fef08a; border-color: #ca8a04; font-weight: 600; }
+    button.primary { background: #16a34a; color: #fff; border-color: #15803d; font-weight: 600; }
+    .saved-list { margin: 6px 0 0 0; padding: 0; list-style: none; font-size: 12px; }
+    .saved-list li {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 3px 0; border-bottom: 1px solid #f1f5f9;
+    }
+    .group-label {
+      margin-top: 6px; margin-bottom: 2px; font-size: 11px; font-weight: 700;
+      text-transform: uppercase; color: #475569; letter-spacing: 0.04em;
+    }
+    .del-btn { padding: 1px 6px; font-size: 11px; color: #dc2626; border-color: #fca5a5; background: #fff; }
+    .status-list ul { margin: 2px 0 6px 16px; padding: 0; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div class="panel" id="panel">
+    <div class="header-row">
+      <h3 style="margin:0;">Belleayre Live Map</h3>
+      <button id="btn-refresh" type="button" title="Reload live statuses from Google Sheet">Refresh Status</button>
+    </div>
+    <div id="status-summary">Loading live statuses...</div>
+
+    <div style="margin-top:8px;">
+      <div class="legend-item"><span class="swatch" style="background:#FF0000;opacity:0.9;"></span> Lift Open</div>
+      <div class="legend-item"><span class="swatch" style="background:#FF7A7A;opacity:0.55;"></span> Lift Closed</div>
+      <div class="legend-item"><span class="swatch" style="background:#E51BC0;opacity:0.65;"></span> Lift On Hold</div>
+      <div class="legend-item"><span class="swatch" style="background:#43A100;opacity:0.9;"></span> Easier Open / <span class="swatch" style="background:#60E700;opacity:0.55;"></span> Closed</div>
+      <div class="legend-item"><span class="swatch" style="background:#005EFF;opacity:0.9;"></span> More Difficult Open / <span class="swatch" style="background:#84AEFC;opacity:0.55;"></span> Closed</div>
+      <div class="legend-item"><span class="swatch" style="background:#000000;opacity:0.9;"></span> Most Difficult &amp; Expert Open / <span class="swatch" style="background:#727272;opacity:0.55;"></span> Closed</div>
+      <label style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:12px;cursor:pointer;">
+        <input type="checkbox" id="show-closed-trails" checked /> Show closed/unmatched trails
+      </label>
+    </div>
+
+    <div class="section">
+      <strong>1. Pick Lift or Trail from Sheet:</strong>
+      <select id="item-select" style="margin-top:4px;">
+        <option value="">-- Loading sheet items --</option>
+      </select>
+      <div class="row">
+        <label style="font-size:12px;"><input type="radio" name="kind" value="Trail" checked /> Trail</label>
+        <label style="font-size:12px;"><input type="radio" name="kind" value="Lift" /> Lift</label>
+      </div>
+
+      <div class="row">
+        <button id="btn-start" type="button">Start Drawing</button>
+        <button id="btn-undo" type="button">Undo Last Point</button>
+        <button id="btn-save" class="primary" type="button">Save Path</button>
+      </div>
+      <div id="draw-hint" style="font-size:11px;color:#475569;margin-top:4px;">
+        Pick a name above, click <b>Start Drawing</b>, click along the slope on the map, then click <b>Save Path</b>.
+      </div>
+    </div>
+
+    <div class="section">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>Saved Paths (<span id="saved-count">0</span>)</strong>
+        <div>
+          <button id="btn-export" type="button" title="Download backup JSON">Export</button>
+          <button id="btn-import" type="button" title="Load backup JSON">Import</button>
+          <input type="file" id="import-file" accept=".json" style="display:none;" />
+        </div>
+      </div>
+      <ul class="saved-list" id="saved-list"></ul>
+    </div>
+
+    <div class="section status-list" id="sheet-box" style="display:none;">
+      <strong>Live Sheet Statuses (Lifts, then Trails):</strong>
+      <div id="sheet-grouped"></div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const SHEET_URL = "https://script.google.com/macros/s/AKfycbyR_OPnYiHwmqnsTN9fWQ1C9AF7EzgJ7r_CZj1AGwp1yAayC-4qpetpzIdbsozzp1Q-/exec";
+    const STORAGE_KEY = "belleayre_custom_paths_v1";
+
+    const norm = (s) => String(s || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+
+    const compareAlpha = (a, b) => String(a || "").localeCompare(String(b || ""), undefined, { sensitivity: "base" });
+
+    const isLiftName = (name) => {
+      const s = String(name || "");
+      if (/\b(glade|glades|glads|trail|run|alley|chute)\b/i.test(s)) return false;
+      return /\b(lift|quad|gondola|triple|double|surface|chair|express|carpet|katerpillar|caterpillar)\b/i.test(s);
+    };
+
+    function getRowDifficulty(row) {
+      if (!row || typeof row !== "object") return "";
+      const direct = row["Difficulty"] ?? row["difficulty"] ?? row["Trail Difficulty"] ?? row["Rating"];
+      if (direct !== undefined && direct !== null && String(direct).trim() !== "") {
+        return String(direct).trim();
+      }
+      const vals = Object.values(row);
+      return vals.length >= 4 ? String(vals[3] || "").trim() : "";
+    }
+
+    function getTrailStyle(difficulty, status, showClosed) {
+      const isOpen = status === "open";
+      if (!isOpen && !showClosed) return null;
+
+      const d = norm(difficulty);
+      let openColor = "#94a3b8";
+      let closedColor = "#94a3b8";
+
+      if (d.includes("easier") || d === "green") {
+        openColor = "#43A100";
+        closedColor = "#60E700";
+      } else if (d.includes("more difficult") || d === "blue") {
+        openColor = "#005EFF";
+        closedColor = "#84AEFC";
+      } else if (d.includes("most difficult") || d.includes("expert") || d.includes("black")) {
+        openColor = "#000000";
+        closedColor = "#727272";
+      }
+
+      return isOpen
+        ? { color: openColor, weight: 4.5, opacity: 0.90 }
+        : { color: closedColor, weight: 3.5, opacity: 0.55 };
+    }
+
+    function getLiftStyle(status) {
+      if (status === "open") return { color: "#FF0000", weight: 5, opacity: 0.90 };
+      if (status === "on_hold" || status === "on hold") return { color: "#E51BC0", weight: 4.5, opacity: 0.65 };
+      if (status === "closed") return { color: "#FF7A7A", weight: 4.5, opacity: 0.55 };
+      return { color: "#6b7280", weight: 3.5, opacity: 0.75, dashArray: "5,5" };
+    }
+
+    function sortLiftsThenTrails(list, getName) {
+      return [...list].sort((a, b) => {
+        const aLift = isLiftName(getName(a)) ? 0 : 1;
+        const bLift = isLiftName(getName(b)) ? 0 : 1;
+        if (aLift !== bLift) return aLift - bLift;
+        return compareAlpha(getName(a), getName(b));
+      });
+    }
+
+    function loadSavedPaths() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function persistPaths(paths) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(paths));
+    }
+
+    (async () => {
+      const summaryEl = document.getElementById("status-summary");
+      const selectEl = document.getElementById("item-select");
+      const showClosedEl = document.getElementById("show-closed-trails");
+      const savedListEl = document.getElementById("saved-list");
+      const savedCountEl = document.getElementById("saved-count");
+      const refreshBtn = document.getElementById("btn-refresh");
+      const sheetBox = document.getElementById("sheet-box");
+      const sheetGroupedEl = document.getElementById("sheet-grouped");
+
+      const map = L.map("map").setView([42.1355, -74.5105], 15);
+      L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", {
+        maxZoom: 17,
+        attribution: "&copy; OpenStreetMap contributors &copy; OpenTopoMap"
+      }).addTo(map);
+      setTimeout(() => map.invalidateSize(), 150);
+
+      let sheetRows = [];
+      const statusLookup = new Map();
+      let savedPaths = sortLiftsThenTrails(loadSavedPaths(), (p) => p.name);
+      const overlayGroup = L.layerGroup().addTo(map);
+
+      function renderAllPaths() {
+        savedPaths = sortLiftsThenTrails(savedPaths, (p) => p.name);
+        overlayGroup.clearLayers();
+        savedCountEl.textContent = String(savedPaths.length);
+        savedListEl.innerHTML = "";
+
+        savedPaths.forEach((p, idx) => {
+          const effectiveKind = isLiftName(p.name) ? "Lift" : (p.kind || "Trail");
+          const hit = statusLookup.get(norm(p.name));
+          const status = hit ? hit.status : "unmatched";
+          const difficulty = hit ? hit.difficulty : "";
+
+          const style = effectiveKind === "Lift"
+            ? getLiftStyle(status)
+            : getTrailStyle(difficulty, status, showClosedEl.checked);
+
+          if (style && Array.isArray(p.coords) && p.coords.length >= 2) {
+            const line = L.polyline(p.coords, style).addTo(overlayGroup);
+            line.bindPopup(
+              `<strong>${p.name}</strong> (${effectiveKind})<br>` +
+              (difficulty && effectiveKind === "Trail" ? `Difficulty: <b>${difficulty}</b><br>` : "") +
+              `Status: <b>${status}</b>` +
+              (hit && hit.notes ? `<br>Notes: ${hit.notes}` : "")
+            );
+          }
+
+          const li = document.createElement("li");
+          const meta = difficulty && effectiveKind === "Trail"
+            ? `${difficulty} · ${status}`
+            : `${effectiveKind} · ${status}`;
+          li.innerHTML = `<span><b>${p.name}</b> <small>(${meta})</small></span>`;
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "del-btn";
+          del.textContent = "Delete";
+          del.onclick = () => {
+            savedPaths.splice(idx, 1);
+            persistPaths(savedPaths);
+            renderAllPaths();
+          };
+          li.appendChild(del);
+          savedListEl.appendChild(li);
+        });
+      }
+
+      async function fetchAndApplySheet() {
+        const previousSelection = selectEl.value;
+        refreshBtn.disabled = true;
+        refreshBtn.textContent = "Refreshing...";
+        summaryEl.textContent = "Refreshing live statuses...";
+
+        try {
+          const bustUrl = `${SHEET_URL}${SHEET_URL.includes("?") ? "&" : "?"}_t=${Date.now()}`;
+          const res = await fetch(bustUrl, { cache: "no-store" });
+          const data = await res.json();
+          sheetRows = sortLiftsThenTrails(data.rows || [], (r) => r["Item Name"]);
+
+          const openCount = sheetRows.filter(r => String(r["Status"] || "").toLowerCase().trim() === "open").length;
+          const timeLabel = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+          summaryEl.innerHTML = `Sheet loaded: <b>${sheetRows.length}</b> items (${openCount} open) · <small>Updated ${timeLabel}</small>`;
+
+          const liftRows = sheetRows.filter(r => isLiftName(r["Item Name"]));
+          const trailRows = sheetRows.filter(r => !isLiftName(r["Item Name"]));
+
+          const renderOptions = (rows) => rows.map(r => {
+            const name = String(r["Item Name"] || "").trim();
+            const st = String(r["Status"] || "unknown").toLowerCase().trim();
+            const diff = getRowDifficulty(r);
+            const label = diff && !isLiftName(name) ? `${name} (${st} · ${diff})` : `${name} (${st})`;
+            return `<option value="${name.replace(/"/g, "&quot;")}">${label}</option>`;
+          }).join("");
+
+          selectEl.innerHTML =
+            `<option value="">-- Choose lift or trail --</option>` +
+            `<optgroup label="Lifts">${renderOptions(liftRows)}</optgroup>` +
+            `<optgroup label="Trails">${renderOptions(trailRows)}</optgroup>`;
+          if (previousSelection) {
+            selectEl.value = previousSelection;
+          }
+
+          if (sheetRows.length > 0 && sheetGroupedEl) {
+            const formatRowLi = (r) => {
+              const name = r["Item Name"] || "Unnamed";
+              const status = String(r["Status"] || "unknown").toLowerCase().trim();
+              const diff = getRowDifficulty(r);
+              const color = status === "open" ? "#16a34a" : status === "on_hold" ? "#E51BC0" : status === "closed" ? "#dc2626" : "#6b7280";
+              const meta = diff && !isLiftName(name) ? `${status} · ${diff}` : status;
+              return `<li><span style="color:${color};font-weight:600;">${name}</span> (${meta})</li>`;
+            };
+            sheetGroupedEl.innerHTML =
+              `<div class="group-label">Lifts</div><ul>${liftRows.map(formatRowLi).join("")}</ul>` +
+              `<div class="group-label">Trails</div><ul>${trailRows.map(formatRowLi).join("")}</ul>`;
+            sheetBox.style.display = "block";
+          }
+
+          statusLookup.clear();
+          for (const r of sheetRows) {
+            const name = String(r["Item Name"] || "").trim();
+            const status = String(r["Status"] || "unknown").toLowerCase().trim();
+            const notes = String(r["Notes"] || "").trim();
+            const difficulty = getRowDifficulty(r);
+            if (name) statusLookup.set(norm(name), { name, status, notes, difficulty });
+          }
+
+          renderAllPaths();
+        } catch (err) {
+          summaryEl.innerHTML = `<span style="color:#dc2626;">Could not load Google Sheet: ${err.message}</span>`;
+          renderAllPaths();
+        } finally {
+          refreshBtn.disabled = false;
+          refreshBtn.textContent = "Refresh Status";
+        }
+      }
+
+      refreshBtn.addEventListener("click", fetchAndApplySheet);
+
+      selectEl.addEventListener("change", () => {
+        const val = selectEl.value;
+        const isLift = isLiftName(val);
+        document.querySelector(`input[name="kind"][value="${isLift ? "Lift" : "Trail"}"]`).checked = true;
+      });
+
+      showClosedEl.addEventListener("change", renderAllPaths);
+
+      let drawing = false;
+      let draftPoints = [];
+      let draftLine = null;
+      const btnStart = document.getElementById("btn-start");
+      const btnUndo = document.getElementById("btn-undo");
+      const btnSave = document.getElementById("btn-save");
+
+      function redrawDraft() {
+        if (draftLine) map.removeLayer(draftLine);
+        if (draftPoints.length > 0) {
+          draftLine = L.polyline(draftPoints, { color: "#2563eb", weight: 3.5, dashArray: "5,5" }).addTo(map);
+        }
+      }
+
+      btnStart.addEventListener("click", () => {
+        drawing = true;
+        draftPoints = [];
+        redrawDraft();
+        btnStart.classList.add("active");
+        btnStart.textContent = "Drawing...";
+      });
+
+      btnUndo.addEventListener("click", () => {
+        if (!drawing || draftPoints.length === 0) return;
+        draftPoints.pop();
+        redrawDraft();
+      });
+
+      btnSave.addEventListener("click", () => {
+        if (draftPoints.length < 2) {
+          alert("Click at least 2 points on the map before saving.");
+          return;
+        }
+        const chosenName = selectEl.value.trim() || prompt("Enter exact lift or trail name from your sheet:");
+        if (!chosenName) return;
+        const kind = document.querySelector('input[name="kind"]:checked').value;
+        const rounded = draftPoints.map(pt => [Number(pt[0].toFixed(6)), Number(pt[1].toFixed(6))]);
+
+        const existingIdx = savedPaths.findIndex(x => norm(x.name) === norm(chosenName));
+        if (existingIdx >= 0) savedPaths[existingIdx] = { name: chosenName, kind, coords: rounded };
+        else savedPaths.push({ name: chosenName, kind, coords: rounded });
+
+        persistPaths(savedPaths);
+        drawing = false;
+        draftPoints = [];
+        if (draftLine) { map.removeLayer(draftLine); draftLine = null; }
+        btnStart.classList.remove("active");
+        btnStart.textContent = "Start Drawing";
+        renderAllPaths();
+      });
+
+      map.on("click", (e) => {
+        if (!drawing) return;
+        draftPoints.push([e.latlng.lat, e.latlng.lng]);
+        redrawDraft();
+      });
+
+      document.getElementById("btn-export").addEventListener("click", () => {
+        const blob = new Blob([JSON.stringify(savedPaths, null, 2)], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "belleayre-paths.json";
+        a.click();
+      });
+
+      const importInput = document.getElementById("import-file");
+      document.getElementById("btn-import").addEventListener("click", () => importInput.click());
+      importInput.addEventListener("change", async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const imported = JSON.parse(text);
+          if (Array.isArray(imported)) {
+            savedPaths = imported;
+            persistPaths(savedPaths);
+            renderAllPaths();
+          }
+        } catch (err) {
+          alert("Invalid JSON file: " + err.message);
+        }
+      });
+
+      await fetchAndApplySheet();
+    })();
+  </script>
+</body>
+</html>
