@@ -1,1 +1,56 @@
+name: Scrape Belleayre Conditions
+on:
+  schedule:
+    - cron: "*/15 12-22 * * *"
+  workflow_dispatch:
 
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm install playwright && npx playwright install chromium
+      - run: |
+          node -e '
+          const { chromium } = require("playwright");
+          (async () => {
+            const browser = await chromium.launch();
+            const page = await browser.newPage();
+            await page.goto("https://www.belleayre.com/mountain/conditions/", { waitUntil: "networkidle", timeout: 45000 });
+            await page.waitForTimeout(3000);
+            const items = await page.evaluate(() => {
+              const out = [];
+              const seen = new Set();
+              const norm = (s) => String(s || "").toLowerCase().trim();
+              for (const tr of document.querySelectorAll("tr")) {
+                const cells = [...tr.querySelectorAll("td,th")].map(c => c.innerText.trim()).filter(Boolean);
+                if (cells.length >= 2) {
+                  const name = cells[0];
+                  const st = cells.find(c => /^(open|closed|on\s*hold)$/i.test(c));
+                  if (st && name && !seen.has(norm(name)) && !/^(trail|lift|item|status)$/i.test(name)) {
+                    seen.add(norm(name));
+                    const s = norm(st);
+                    out.push({
+                      name,
+                      status: s === "open" ? "open" : s.includes("hold") ? "on_hold" : "closed",
+                      notes: ""
+                    });
+                  }
+                }
+              }
+              return out;
+            });
+            await browser.close();
+            console.log("Scraped items:", items.length);
+            if (!items.length) process.exit(1);
+            const res = await fetch("https://script.google.com/macros/s/AKfycbyR_OPnYiHwmqnsTN9fWQ1C9AF7EzgJ7r_CZj1AGwp1yAayC-4qpetpzIdbsozzp1Q-/exec", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ items })
+            });
+            console.log("Sheet response:", await res.text());
+          })();
+          '
